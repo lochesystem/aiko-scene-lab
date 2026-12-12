@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aiko Scene Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#121018;color:#eeeaf4;font:15px system-ui,sans-serif}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 22px;border-bottom:1px solid #392f46;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:20px}h2{font-size:14px;margin:0 0 10px}main{display:grid;grid-template-columns:minmax(210px,275px) minmax(0,1fr) minmax(210px,275px);gap:12px;padding:12px}.panel{background:#1e1928;border:1px solid #392f46;border-radius:12px;padding:13px;min-width:0}.tools{display:flex;flex-wrap:wrap;gap:7px;align-items:center}button,select,input,.upload{font:inherit;background:#2b223a;color:inherit;border:1px solid #554563;border-radius:7px;padding:6px 8px}button,.upload{cursor:pointer}button:hover,.upload:hover{background:#46325b}button:disabled{opacity:.4;cursor:default}.primary{background:#643c8f}.upload input{position:absolute;width:1px;height:1px;opacity:0}.upload:focus-within{outline:2px solid #cfa8ff}select,input[type=search]{width:100%;margin-bottom:8px}small,#status{color:#c8b8d6}#status{font-size:13px;min-height:18px;margin-top:8px}#files,#layers{display:grid;gap:5px;max-height:57vh;overflow:auto;margin:8px 0}#files button,.layer-name{text-align:left;overflow-wrap:anywhere}.row{display:flex;gap:5px;align-items:center}.layer-name{flex:1;min-width:0}.active{outline:2px solid #cfa8ff;outline-offset:-2px}.stage{display:flex;flex-direction:column;gap:10px}canvas{width:100%;height:auto;max-height:72vh;object-fit:contain;background:repeating-conic-gradient(#25212f 0% 25%,#302a3d 0% 50%) 50%/20px 20px;border-radius:8px;touch-action:none}input[type=number]{width:92px}#properties{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}#properties label{display:grid;gap:3px}#properties input{width:100%}[hidden]{display:none!important}@media(max-width:930px){main{grid-template-columns:1fr 1fr}.stage{grid-row:1;grid-column:1/-1}}@media(max-width:480px){main{grid-template-columns:1fr}.stage{grid-column:1}}
+</style>
+<header><h1>Aiko Scene Lab</h1><div class="tools">
+<label class="upload primary">Abrir ZIP / imagens<input id="import" type="file" accept=".zip,image/*" multiple></label>
+<label class="upload">Abrir pasta<input id="folder" type="file" webkitdirectory multiple></label>
+<label class="upload">Abrir projeto<input id="restore" type="file" accept=".json"></label>
+<button id="save">Salvar projeto</button><button id="export">Exportar PNG</button>
+</div></header>
+<main>
+<section class="panel" aria-label="Biblioteca de imagens">
+<h2>Imagens</h2>
+<select id="mode" aria-label="Tipo de imagem"><option value="cg">CGs</option><option value="fg">Personagens</option><option value="bg">Cenários</option><option value="all">Todas</option></select>
+<select id="group" aria-label="Grupo de imagens"></select>
+<input id="search" type="search" placeholder="Filtrar camadas" aria-label="Filtrar camadas">
+<button id="compose" class="primary" disabled>Montar grupo</button>
+<div id="status" role="status">Abra o ZIP de imagens extraídas para começar.</div>
+<div id="files"></div>
+</section>
+<section class="panel stage" aria-label="Prévia da composição">
+<div class="tools">
+<label>Largura <input id="width" type="number" min="1" max="8192" value="1920"></label>
+<label>Altura <input id="height" type="number" min="1" max="8192" value="1080"></label>
+</div>
+<canvas id="canvas" width="1920" height="1080"></canvas>
+<small>Arraste na prévia para mover a camada selecionada.</small>
+</section>
+<section class="panel" aria-label="Camadas da composição">
+<h2>Camadas</h2>
+<div class="tools"><button id="up" title="Para frente">Subir</button><button id="down" title="Para trás">Descer</button><button id="remove">Remover</button></div>
+<div id="layers"></div>
+<div id="properties" hidden>
+<label>X <input id="x" type="number" step="1"></label><label>Y <input id="y" type="number" step="1"></label>
+<label>Escala (%) <input id="scale" type="number" min="1" max="1000"></label>
+<label>Opacidade (%) <input id="opacity" type="number" min="0" max="100"></label>
+</div>
+</section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const assets = new Map();
+const canvas = $('canvas');
+const context = canvas.getContext('2d');
+const decoder = new TextDecoder();
+let layers = [];
+let selected = null;
+let busy = false;
+const imagePattern = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const fileName = path => path.split('/').at(-1);
+const stem = path => fileName(path).replace(imagePattern, '').toLowerCase();
+const label = path => fileName(path).replace(imagePattern, '').replaceAll('_', ' ');
+const normalize = path => path.replaceAll('\\', '/').replace(/^.*?(?=images\/|gui\/)/i, '');
+
+function setStatus(message) { $('status').textContent = message; }
+
+function zipImages(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let end = bytes.length - 22;
+  const floor = Math.max(0, bytes.length - 65557);
+  for (; end >= floor; end--) {
+    if (view.getUint32(end, true) === 0x06054b50 &&
+        end + 22 + view.getUint16(end + 20, true) === bytes.length) break;
+  }
+  if (end < floor) throw Error('ZIP inválido.');
+  const count = view.getUint16(end + 10, true);
+  let offset = view.getUint32(end + 16, true);
+  const images = new Map();
+  for (let entry = 0; entry < count; entry++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) throw Error('Índice ZIP inválido.');
+    const flags = view.getUint16(offset + 8, true);
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const size = view.getUint32(offset + 24, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    const local = view.getUint32(offset + 42, true);
+    offset += 46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+    if (!imagePattern.test(name)) continue;
+    images.set(normalize(name), async () => {
+      if (flags & 1 || ![0, 8].includes(method)) throw Error('Compressão ou criptografia incompatível.');
+      if (view.getUint32(local, true) !== 0x04034b50) throw Error('Entrada ZIP inválida.');
+      const body = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const compressed = new Blob([bytes.subarray(body, body + compressedSize)]);
+      const result = method === 0 ? compressed : await new Response(
+        compressed.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      if (result.size !== size) throw Error('Imagem ZIP incompleta.');
+      return result;
+    });
+  }
+  return images;
+}
+
+async function importFiles(files) {
+  const imported = new Map();
+  for (const file of files) {
+    if (/\.zip$/i.test(file.name)) {
+      for (const [path, read] of zipImages(await file.arrayBuffer())) imported.set(path, read);
+    } else if (imagePattern.test(file.name)) {
+      imported.set(normalize(file.webkitRelativePath || file.name), () => file);
+    }
+  }
+  if (!imported.size) throw Error('Nenhuma imagem compatível encontrada.');
+  for (const [path, read] of imported) assets.set(path, { read });
+  if (![...assets.keys()].some(path => path.startsWith('images/'))) $('mode').value = 'all';
+  refreshGroups();
+  setStatus(assets.size + ' imagens disponíveis.');
+}
+
+function groupOf(path) {
+  const parts = path.split('/');
+  if (parts[0] !== 'images') return parts[0] === path ? 'Arquivos avulsos' : parts.slice(0, -1).join('/');
+  if (parts[1] === 'fg' && parts[2] === 'side') return 'Retratos · ' + parts[3];
+  return parts.length > 3 ? parts[2] : stem(path);
+}
+
+function available() {
+  const mode = $('mode').value;
+  return [...assets.keys()].filter(path => mode === 'all' || path.startsWith('images/' + mode + '/')).sort();
+}
+
+function refreshGroups() {
+  const old = $('group').value;
+  const groups = [...new Set(available().map(groupOf))];
+  $('group').replaceChildren(...groups.map(group => new Option(group, group)));
+  if (groups.includes(old)) $('group').value = old;
+  refreshFiles();
+}
+
+function currentGroup() {
+  return available().filter(path => groupOf(path) === $('group').value);
+}
+
+function refreshFiles() {
+  const query = $('search').value.toLowerCase();
+  const paths = currentGroup();
+  $('compose').disabled = !paths.length || busy;
+  $('files').replaceChildren(...paths.filter(path => path.toLowerCase().includes(query)).map(path => {
+    const button = document.createElement('button');
+    button.textContent = '+ ' + label(path);
+    button.title = path;
+    button.onclick = () => run(async () => {
+      const layer = await makeLayer(path);
+      const family = variantFamily(path);
+      const index = family && layers.findIndex(item => groupOf(item.path) === groupOf(path) && variantFamily(item.path) === family);
+      if (family && index >= 0) {
+        const previous = layers[index];
+        Object.assign(layer, { x: previous.x, y: previous.y, scale: previous.scale, opacity: previous.opacity, visible: previous.visible });
+        layers[index] = layer;
+      } else layers.push(layer);
+      selected = layer;
+      refreshLayers();
+    });
+    return button;
+  }));
+}
+
+function variantFamily(path) {
+  const name = stem(path);
+  if (groupOf(path).startsWith('Retratos · ')) return 'portrait';
+  if (/^base(?:_censored)?$/.test(name)) return 'base';
+  return name.match(/^(?:(?:aiko|ryou|yuki|hitoshi)_)?(?:blush|brow|brows|eyes|eyebrows|mouth)(?=_|$)/)?.[0];
+}
+
+function rank(path) {
+  const name = stem(path);
+  if (/^(background|bg)(_|$)/.test(name)) return 0;
+  if (/^(base|body)(_|$)/.test(name)) return 10;
+  if (/hair|bangs/.test(name)) return 40;
+  if (variantFamily(path)) return 30;
+  return 20;
+}
+
+async function makeLayer(path) {
+  const asset = assets.get(path);
+  if (!asset) throw Error('Importe a imagem: ' + path);
+  asset.bitmap ??= await createImageBitmap(await asset.read());
+  const bitmap = asset.bitmap;
+  return { path, bitmap, x: Math.round((canvas.width - bitmap.width) / 2),
+    y: Math.round((canvas.height - bitmap.height) / 2), scale: 100, opacity: 100, visible: true };
+}
+
+$('compose').onclick = () => run(async () => {
+  const paths = currentGroup();
+  const variants = new Map();
+  const stack = [];
+  for (const path of paths) {
+    const family = variantFamily(path);
+    if (!family) stack.push(path);
+    else {
+      const prior = variants.get(family);
+      if (!prior || /^(?:base|.*_normal(?:_center)?)$/.test(stem(path))) variants.set(family, path);
+    }
+  }
+  stack.push(...variants.values());
+  stack.sort((first, second) => rank(first) - rank(second));
+  const nextLayers = await Promise.all(stack.map(makeLayer));
+  const reference = nextLayers.find(layer => rank(layer.path) === 0)
+    || nextLayers.find(layer => rank(layer.path) === 10) || nextLayers[0];
+  resize(reference.bitmap.width, reference.bitmap.height);
+  for (const layer of nextLayers) {
+    layer.x = Math.round((canvas.width - layer.bitmap.width) / 2);
+    layer.y = Math.round((canvas.height - layer.bitmap.height) / 2);
+  }
+  layers = nextLayers;
+  selected = layers.at(-1);
+  refreshLayers();
+  setStatus(layers.length + ' camadas montadas. Ajuste posições e ordem na prévia.');
+});
+
+function draw() {
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    context.globalAlpha = layer.opacity / 100;
+    const scale = layer.scale / 100;
+    context.drawImage(layer.bitmap, layer.x, layer.y, layer.bitmap.width * scale, layer.bitmap.height * scale);
+  }
+  context.globalAlpha = 1;
+}
+
+const fields = ['x', 'y', 'scale', 'opacity'];
+
+function refreshLayers() {
+  $('layers').replaceChildren(...layers.slice().reverse().map(layer => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const visibility = document.createElement('input');
+    visibility.type = 'checkbox';
+    visibility.checked = layer.visible;
+    visibility.setAttribute('aria-label', 'Mostrar ' + label(layer.path));
+    visibility.onchange = () => { layer.visible = visibility.checked; draw(); };
+    const button = document.createElement('button');
+    button.className = 'layer-name' + (selected === layer ? ' active' : '');
+    button.textContent = label(layer.path);
+    button.title = layer.path;
+    button.onclick = () => { selected = layer; refreshLayers(); };
+    row.append(visibility, button);
+    return row;
+  }));
+  $('properties').hidden = !selected;
+  if (selected) for (const key of fields) $(key).value = selected[key];
+  const index = layers.indexOf(selected);
+  $('up').disabled = index < 0 || index === layers.length - 1;
+  $('down').disabled = index <= 0;
+  $('remove').disabled = index < 0;
+  draw();
+}
+
+function move(direction) {
+  const index = layers.indexOf(selected);
+  const other = index + direction;
+  if (index < 0 || other < 0 || other >= layers.length) return;
+  [layers[index], layers[other]] = [layers[other], layers[index]];
+  refreshLayers();
+}
+
+for (const field of fields) $(field).oninput = () => {
+  if (!selected || !$(field).validity.valid || $(field).value === '') return;
+  selected[field] = $(field).valueAsNumber;
+  draw();
+};
+
+function resize(width, height) {
+  if (![width, height].every(value => Number.isInteger(value) && value >= 1 && value <= 8192)) {
+    throw Error('Use dimensões inteiras de 1 a 8192 pixels.');
+  }
+  $('width').value = canvas.width = width;
+  $('height').value = canvas.height = height;
+  draw();
+}
+
+let drag = null;
+canvas.onpointerdown = event => {
+  if (!selected) return;
+  canvas.setPointerCapture(event.pointerId);
+  const style = canvas.getBoundingClientRect();
+  const scale = Math.min(style.width / canvas.width, style.height / canvas.height);
+  drag = { layer: selected, id: event.pointerId, x: event.clientX, y: event.clientY,
+    fromX: selected.x, fromY: selected.y, scale };
+};
+canvas.onpointermove = event => {
+  if (drag?.id !== event.pointerId) return;
+  drag.layer.x = Math.round(drag.fromX + (event.clientX - drag.x) / drag.scale);
+  drag.layer.y = Math.round(drag.fromY + (event.clientY - drag.y) / drag.scale);
+  $('x').value = drag.layer.x;
+  $('y').value = drag.layer.y;
+  draw();
+};
+canvas.onlostpointercapture = () => { drag = null; };
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function restore(file) {
+  const data = JSON.parse(await file.text());
+  if (data.version !== 1 || !Array.isArray(data.layers)) throw Error('Projeto incompatível.');
+  const nextLayers = [];
+  for (const item of data.layers) {
+    if (!fields.every(key => Number.isFinite(item[key])) || item.scale < 1 || item.scale > 1000
+        || item.opacity < 0 || item.opacity > 100 || typeof item.visible !== 'boolean') throw Error('Camada inválida.');
+    const layer = await makeLayer(item.path);
+    nextLayers.push({ ...item, bitmap: layer.bitmap });
+  }
+  resize(data.width, data.height);
+  layers = nextLayers;
+  selected = layers.at(-1);
+  refreshLayers();
+  setStatus('Projeto aberto.');
+}
+
+async function run(action) {
+  if (busy) return;
+  busy = true;
+  try { await action(); } catch (error) { setStatus(error.message); }
+  finally { busy = false; refreshFiles(); }
+}
+
+for (const id of ['import', 'folder']) $(id).onchange = event => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (files.length) run(() => importFiles(files));
+};
+$('restore').onchange = event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (file) run(() => restore(file));
+};
+$('mode').onchange = refreshGroups;
+$('group').onchange = $('search').oninput = refreshFiles;
+$('up').onclick = () => move(1);
+$('down').onclick = () => move(-1);
+$('remove').onclick = () => {
+  layers = layers.filter(layer => layer !== selected);
+  selected = layers.at(-1);
+  refreshLayers();
+};
+$('width').onchange = $('height').onchange = () => run(() => resize($('width').valueAsNumber, $('height').valueAsNumber));
+$('export').onclick = () => canvas.toBlob(blob => {
+  if (blob) download(blob, 'composicao.png');
+});
+$('save').onclick = () => {
+  const data = { version: 1, width: canvas.width, height: canvas.height,
+    layers: layers.map(({ bitmap, ...layer }) => layer) };
+  download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'composicao.json');
+};
+refreshLayers();
+</script>
+</html>
