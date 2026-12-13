@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aiko Scene Lab</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#121018;color:#eeeaf4;font:15px system-ui,sans-serif}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 22px;border-bottom:1px solid #392f46;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:20px}h2{font-size:14px;margin:0 0 10px}main{display:grid;grid-template-columns:minmax(210px,275px) minmax(0,1fr) minmax(210px,275px);gap:12px;padding:12px}.panel{background:#1e1928;border:1px solid #392f46;border-radius:12px;padding:13px;min-width:0}.tools{display:flex;flex-wrap:wrap;gap:7px;align-items:center}button,select,input,.upload{font:inherit;background:#2b223a;color:inherit;border:1px solid #554563;border-radius:7px;padding:6px 8px}button,.upload{cursor:pointer}button:hover,.upload:hover{background:#46325b}button:disabled{opacity:.4;cursor:default}.primary{background:#643c8f}.upload input{position:absolute;width:1px;height:1px;opacity:0}.upload:focus-within{outline:2px solid #cfa8ff}select,input[type=search]{width:100%;margin-bottom:8px}small,#status{color:#c8b8d6}#status{font-size:13px;min-height:18px;margin-top:8px}#files,#layers{display:grid;gap:5px;max-height:57vh;overflow:auto;margin:8px 0}#files button,.layer-name{text-align:left;overflow-wrap:anywhere}.row{display:flex;gap:5px;align-items:center}.layer-name{flex:1;min-width:0}.active{outline:2px solid #cfa8ff;outline-offset:-2px}.stage{display:flex;flex-direction:column;gap:10px}canvas{width:100%;height:auto;max-height:72vh;object-fit:contain;background:repeating-conic-gradient(#25212f 0% 25%,#302a3d 0% 50%) 50%/20px 20px;border-radius:8px;touch-action:none}input[type=number]{width:92px}#properties{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}#properties label{display:grid;gap:3px}#properties input{width:100%}[hidden]{display:none!important}@media(max-width:930px){main{grid-template-columns:1fr 1fr}.stage{grid-row:1;grid-column:1/-1}}@media(max-width:480px){main{grid-template-columns:1fr}.stage{grid-column:1}}
+*{box-sizing:border-box}body{margin:0;background:#121018;color:#eeeaf4;font:15px system-ui,sans-serif}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 22px;border-bottom:1px solid #392f46;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:20px}h2{font-size:14px;margin:0 0 10px}main{display:grid;grid-template-columns:minmax(210px,275px) minmax(0,1fr) minmax(210px,275px);gap:12px;padding:12px}.panel{background:#1e1928;border:1px solid #392f46;border-radius:12px;padding:13px;min-width:0}.tools{display:flex;flex-wrap:wrap;gap:7px;align-items:center}button,select,input,.upload{font:inherit;background:#2b223a;color:inherit;border:1px solid #554563;border-radius:7px;padding:6px 8px}button,.upload{cursor:pointer}button:hover,.upload:hover{background:#46325b}button:disabled{opacity:.4;cursor:default}.primary{background:#643c8f}.upload input{position:absolute;width:1px;height:1px;opacity:0}.upload:focus-within{outline:2px solid #cfa8ff}select,input[type=search]{width:100%;margin-bottom:8px}small,#status{color:#c8b8d6}#status{font-size:13px;min-height:18px;margin-top:8px}#files,#layers{display:grid;gap:5px;max-height:57vh;overflow:auto;margin:8px 0}#files details{display:grid}#files details button{display:block;width:100%;margin-top:5px}#files summary{cursor:pointer;padding:7px 0;color:#dbc9e9}#files button,.layer-name{text-align:left;overflow-wrap:anywhere}.row{display:flex;gap:5px;align-items:center}.layer-name{flex:1;min-width:0}.active{outline:2px solid #cfa8ff;outline-offset:-2px}.stage{display:flex;flex-direction:column;gap:10px}canvas{width:100%;height:auto;max-height:72vh;object-fit:contain;background:repeating-conic-gradient(#25212f 0% 25%,#302a3d 0% 50%) 50%/20px 20px;border-radius:8px;touch-action:none}input[type=number]{width:92px}#properties{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}#properties label{display:grid;gap:3px}#properties input{width:100%}[hidden]{display:none!important}@media(max-width:930px){main{grid-template-columns:1fr 1fr}.stage{grid-row:1;grid-column:1/-1}}@media(max-width:480px){main{grid-template-columns:1fr}.stage{grid-column:1}}
 </style>
 <header><h1>Aiko Scene Lab</h1><div class="tools">
 <label class="upload primary">Abrir ZIP / imagens<input id="import" type="file" accept=".zip,image/*" multiple></label>
@@ -50,6 +50,7 @@ const decoder = new TextDecoder();
 let layers = [];
 let selected = null;
 let busy = false;
+const expandedSections = new Set();
 const imagePattern = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const fileName = path => path.split('/').at(-1);
 const stem = path => fileName(path).replace(imagePattern, '').toLowerCase();
@@ -140,40 +141,129 @@ function refreshFiles() {
   const query = $('search').value.toLowerCase();
   const paths = currentGroup();
   $('compose').disabled = !paths.length || busy;
-  $('files').replaceChildren(...paths.filter(path => path.toLowerCase().includes(query)).map(path => {
-    const button = document.createElement('button');
-    button.textContent = '+ ' + label(path);
-    button.title = path;
-    button.onclick = () => run(async () => {
-      const layer = await makeLayer(path);
-      const family = variantFamily(path);
-      const index = family && layers.findIndex(item => groupOf(item.path) === groupOf(path) && variantFamily(item.path) === family);
-      if (family && index >= 0) {
-        const previous = layers[index];
-        Object.assign(layer, { x: previous.x, y: previous.y, scale: previous.scale, opacity: previous.opacity, visible: previous.visible });
-        layers[index] = layer;
-      } else layers.push(layer);
-      selected = layer;
-      refreshLayers();
-    });
-    return button;
+  const sections = new Map();
+  for (const path of paths.filter(path => path.toLowerCase().includes(query))) {
+    const info = layerInfo(path);
+    const section = info.optional ? 'Extras e efeitos' : info.section;
+    if (!sections.has(section)) sections.set(section, []);
+    sections.get(section).push(path);
+  }
+  const key = section => $('mode').value + '/' + $('group').value + '/' + section;
+  const order = ['Fundo e base', 'Corpo e peças', 'Expressões', 'Primeiro plano', 'Extras e efeitos'];
+  $('files').replaceChildren(...order.filter(section => sections.has(section)).map(section => {
+    const details = document.createElement('details');
+    const sectionKey = key(section);
+    details.open = !!query || expandedSections.has(sectionKey) || section === 'Fundo e base';
+    details.ontoggle = () => {
+      if (query) return;
+      if (details.open) expandedSections.add(sectionKey);
+      else expandedSections.delete(sectionKey);
+    };
+    const summary = document.createElement('summary');
+    summary.textContent = section + ' (' + sections.get(section).length + ')';
+    details.append(summary);
+    for (const path of sections.get(section)) {
+      const button = document.createElement('button');
+      const active = layers.some(layer => layer.path === path);
+      button.textContent = (active ? '✓ ' : '+ ') + label(path);
+      button.title = path;
+      button.onclick = () => run(() => addLayer(path));
+      details.append(button);
+    }
+    return details;
   }));
 }
 
-function variantFamily(path) {
+function layerInfo(path) {
   const name = stem(path);
-  if (groupOf(path).startsWith('Retratos · ')) return 'portrait';
-  if (/^base(?:_censored)?$/.test(name)) return 'base';
-  return name.match(/^(?:(?:aiko|ryou|yuki|hitoshi)_)?(?:blush|brow|brows|eyes|eyebrows|mouth)(?=_|$)/)?.[0];
+  const dir = path.slice(0, path.lastIndexOf('/') + 1);
+  const part = name.replace(/^aiko_green_lingerie_/, 'aiko_');
+  const [, actor = '', piece = part] = part.match(/^(?:(aiko|ryou|yuki|hitoshi|watanabe|tatsuki)_)?(.+)$/) ?? [];
+  const result = (section, rank, family = '', optional = false) =>
+    ({ section, rank, slot: family ? dir + actor + '/' + family : '', optional });
+  if (path.startsWith('images/fg/side/')) return result('Expressões', 30, 'portrait');
+  if (path.startsWith('images/bg/')) return result('Fundo e base', 0, 'background');
+  if (/^(vignette|fantasy|fullscreen|peek|peep|gradient|sweat|lotion|wetbed|spark|effect|cum|squirt|pubes|nipples)/.test(piece)) {
+    return result('Extras e efeitos', 60, piece.match(/^(vignette|wetbed|peep)(?:_|$)/)?.[1], true);
+  }
+  if (/^(background|bg)(?:[ _]|$)/.test(piece)) return result('Fundo e base', 0, 'background');
+  if (/^(base|bodies)(?:_|$)/.test(piece) || /^(aiko|ryou|yuki|hitoshi)$/.test(name)) {
+    return result('Fundo e base', 10, piece.split('_')[0]);
+  }
+  if (/^body_(?:dress_bg|dress_fg)$/.test(piece)) {
+    return piece.endsWith('_bg') ? result('Corpo e peças', 12) : result('Primeiro plano', 45);
+  }
+  const bodySection = piece.match(/^body_(top|bottom)(?:_|$)/)?.[1];
+  if (/^body(?:_|$)/.test(piece)) return result('Corpo e peças', 15, bodySection ? 'body_' + bodySection : 'body');
+  if (/^(arm|elbow|leg|hand|boobs?)(?:_|$)/.test(piece)) {
+    const family = piece.match(/^(arm|elbow|leg|hand|boobs?)(?:_(left|right))?/)?.[0];
+    const optional = /_(leaving|waving|groped|pressed|pinch)(_|$)/.test(piece);
+    return result('Corpo e peças', 20, family, optional);
+  }
+  const face = piece.match(/^(blush|brows?|eyebrows|eyes|mouth|face)(?:_|$)/)?.[1];
+  if (face) return result('Expressões', { blush: 31, brow: 33, brows: 33, eyebrows: 33,
+    eyes: 34, mouth: 35, face: 32 }[face], face === 'brows' || face === 'eyebrows' ? 'brow' : face);
+  if (/^(hair_back|hat_bg)$/.test(piece)) return result('Corpo e peças', 11, '', piece === 'hat_bg');
+  if (/^(head|nose)(?:_|$)/.test(piece)) return result('Corpo e peças', 27);
+  if (/^(hair|bangs?)(?:_|$)/.test(piece)) return result('Primeiro plano', 40);
+  if (/^(fg|doorway|blanket_foreground)$/.test(piece)) return result('Primeiro plano', 50);
+  if (/^phone(?:_|$)/.test(piece)) return result('Primeiro plano', 45, 'phone');
+  if (/^[^/]+$/.test(path) || !path.startsWith('images/') || path.split('/').length === 3) {
+    return result('Fundo e base', 10);
+  }
+  return result('Extras e efeitos', 55, '', true);
 }
 
-function rank(path) {
+function preference(path) {
   const name = stem(path);
-  if (/^(background|bg)(_|$)/.test(name)) return 0;
-  if (/^(base|body)(_|$)/.test(name)) return 10;
-  if (/hair|bangs/.test(name)) return 40;
-  if (variantFamily(path)) return 30;
-  return 20;
+  if (/(?:^|_)(nude|undressed|climax|lingerie)(?:_|$)/.test(name)) return 5;
+  if (/(?:^|_)censored$/.test(name)) return 0;
+  if (/(?:^|_)(work|shirt|normal(?:_center)?|open|smiling|smile|gentle|closed_smile)$/.test(name)) return 1;
+  if (/(?:^|_)(base|body|background|bg|closed)$/.test(name)) return 2;
+  return 3;
+}
+
+async function addLayer(path) {
+  const existing = layers.find(layer => layer.path === path);
+  if (existing) {
+    selected = existing;
+  } else {
+    const layer = await makeLayer(path);
+    const info = layerInfo(path);
+    const index = info.slot ? layers.findIndex(item => layerInfo(item.path).slot === info.slot) : -1;
+    if (index >= 0) {
+      const previous = layers[index];
+      const scale = previous.scale / 100;
+      Object.assign(layer, {
+        x: Math.round(previous.x + (previous.bitmap.width - layer.bitmap.width) * scale / 2),
+        y: Math.round(previous.y + (previous.bitmap.height - layer.bitmap.height) * scale / 2),
+        scale: previous.scale, opacity: previous.opacity, visible: previous.visible
+      });
+      layers[index] = layer;
+    } else {
+      const firstHigher = layers.findIndex(item => layerInfo(item.path).rank > info.rank);
+      layers.splice(firstHigher < 0 ? layers.length : firstHigher, 0, layer);
+    }
+    selected = layer;
+  }
+  refreshLayers();
+}
+
+function initialStack(paths) {
+  const variants = new Map();
+  const stack = [];
+  for (const path of paths) {
+    const info = layerInfo(path);
+    if (info.optional) continue;
+    if (!info.slot) stack.push(path);
+    else {
+      const prior = variants.get(info.slot);
+      if (!prior || preference(path) < preference(prior)) variants.set(info.slot, path);
+    }
+  }
+  stack.push(...variants.values());
+  if (!stack.length && paths.length) stack.push(paths[0]);
+  return stack.sort((first, second) => layerInfo(first).rank - layerInfo(second).rank);
 }
 
 async function makeLayer(path) {
@@ -187,21 +277,11 @@ async function makeLayer(path) {
 
 $('compose').onclick = () => run(async () => {
   const paths = currentGroup();
-  const variants = new Map();
-  const stack = [];
-  for (const path of paths) {
-    const family = variantFamily(path);
-    if (!family) stack.push(path);
-    else {
-      const prior = variants.get(family);
-      if (!prior || /^(?:base|.*_normal(?:_center)?)$/.test(stem(path))) variants.set(family, path);
-    }
-  }
-  stack.push(...variants.values());
-  stack.sort((first, second) => rank(first) - rank(second));
+  const stack = initialStack(paths);
   const nextLayers = await Promise.all(stack.map(makeLayer));
-  const reference = nextLayers.find(layer => rank(layer.path) === 0)
-    || nextLayers.find(layer => rank(layer.path) === 10) || nextLayers[0];
+  const reference = nextLayers.find(layer => layerInfo(layer.path).rank === 0)
+    || nextLayers.find(layer => layerInfo(layer.path).rank <= 15) || nextLayers[0];
+  if (!reference) return;
   resize(reference.bitmap.width, reference.bitmap.height);
   for (const layer of nextLayers) {
     layer.x = Math.round((canvas.width - layer.bitmap.width) / 2);
@@ -210,7 +290,7 @@ $('compose').onclick = () => run(async () => {
   layers = nextLayers;
   selected = layers.at(-1);
   refreshLayers();
-  setStatus(layers.length + ' camadas montadas. Ajuste posições e ordem na prévia.');
+  setStatus(layers.length + ' camadas iniciais. ' + (paths.length - stack.length) + ' variantes e extras disponíveis.');
 });
 
 function draw() {
@@ -250,6 +330,7 @@ function refreshLayers() {
   $('down').disabled = index <= 0;
   $('remove').disabled = index < 0;
   draw();
+  refreshFiles();
 }
 
 function move(direction) {
